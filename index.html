@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>검체 카운터 · Specimen YOLO</title>
-<meta name="description" content="사진 속 검체 개수를 YOLOE로 세는 웹앱. 모든 처리는 브라우저 안에서 이루어집니다.">
+<meta name="description" content="사진 속 검체 개수를 YOLO로 세는 웹앱. 모든 처리는 브라우저 안에서 이루어집니다.">
 <meta name="theme-color" content="#0f766e">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230f766e'/%3E%3Cpath d='M24 12h16v4h-2v30a6 6 0 0 1-12 0V16h-2z' fill='%23fff'/%3E%3Cpath d='M28 32h8v14a4 4 0 0 1-8 0z' fill='%23f59e0b'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="style.css">
@@ -15,7 +15,7 @@
     <span class="logo" aria-hidden="true"></span>
     <div>
       <h1>검체 카운터</h1>
-      <p>사진 속 검체 개수 세기 · YOLOE</p>
+      <p>사진 속 검체 개수 세기 · YOLO</p>
     </div>
   </div>
   <div id="modelStatus" class="model-status" role="status">모델 준비 중…</div>
@@ -35,8 +35,17 @@
       <input id="desc" type="text" maxlength="60" autocomplete="off"
              placeholder="예: EDTA 튜브(보라 뚜껑), 소변컵, 1.5 mL 마이크로튜브">
     </label>
-    <div id="profiles" class="chips" hidden></div>
-    <p id="profileHint" class="hint"></p>
+
+    <span class="label kind-label">검체 종류</span>
+    <div class="seg kind" role="tablist">
+      <button id="kindCap" class="on" role="tab">튜브 뚜껑 (위에서 촬영) · 자동</button>
+      <button id="kindVp" role="tab">그 외 검체 · 예시 지정</button>
+    </div>
+    <p id="kindHint" class="hint"></p>
+    <div id="profilesBox" hidden>
+      <div id="profiles" class="chips" hidden></div>
+      <p id="profileHint" class="hint"></p>
+    </div>
 
     <div class="actions">
       <button id="btnCamera" class="btn primary">카메라로 촬영</button>
@@ -57,12 +66,12 @@
     <details class="how">
       <summary>사용 방법</summary>
       <ol>
-        <li>검체 설명을 적고 사진을 촬영하거나 선택합니다.</li>
+        <li>검체 설명을 적고 사진을 촬영하거나 선택합니다. 상자를 <b>바로 위에서</b> 찍을수록 정확합니다.</li>
         <li>검체가 있는 부분만 남도록 잘라냅니다.</li>
-        <li>검체 <b>1~3개</b>를 손가락(마우스)으로 드래그해 네모로 표시하면, 같은 모양을 모두 찾아 셉니다.</li>
-        <li>놓치거나 잘못 잡은 것은 탭해서 바로 고칩니다. 한 번 지정한 예시는 설명 이름으로 저장되어 다음 사진부터 자동으로 셉니다.</li>
+        <li><b>튜브 뚜껑</b>은 자르는 즉시 개수가 나옵니다. <b>그 외 검체</b>는 1~3개를 드래그해 네모로 표시하면 같은 모양을 모두 찾아 셉니다.</li>
+        <li>놓치거나 잘못 잡은 것은 탭해서 바로 고칩니다.</li>
       </ol>
-      <p class="hint">사진은 기기 밖으로 전송되지 않습니다. 모델(약 46MB)은 처음 한 번만 내려받습니다.</p>
+      <p class="hint">사진은 기기 밖으로 전송되지 않습니다. 모델(약 40MB)은 처음 한 번만 내려받습니다.</p>
     </details>
   </section>
 
@@ -87,7 +96,7 @@
       <div class="count"><span id="count">–</span><small>개</small></div>
     </div>
 
-    <div class="seg" role="tablist">
+    <div id="modeSeg" class="seg" role="tablist">
       <button id="modeEx" class="on" role="tab">예시 지정</button>
       <button id="modeEdit" role="tab">탭해서 수정</button>
     </div>
@@ -130,7 +139,7 @@
 </main>
 
 <footer>
-  <p>검출 모델: Ultralytics YOLOE-11s (시각 프롬프트) · AGPL-3.0 ·
+  <p>검출 모델: Ultralytics YOLO11s(튜브 뚜껑 전용 학습) · YOLOE-11s(예시 지정) · AGPL-3.0 ·
     <a href="https://github.com/qutechoi/Specimen_Yolo">소스 코드</a></p>
   <p>자동 계수 결과는 반드시 눈으로 확인하세요.</p>
 </footer>

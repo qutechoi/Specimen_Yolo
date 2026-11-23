@@ -1,6 +1,11 @@
-/* 검체 카운터 — YOLOE(시각 프롬프트) 기반 브라우저 내 검체 계수
+/* 검체 카운터 — 브라우저 안에서 도는 YOLO 검체 계수
  *
- * 모델 입출력 (tools/export_yoloe.py 참고)
+ * 두 가지 모델을 쓴다.
+ *  cap : 위에서 본 튜브 뚜껑 전용으로 학습한 YOLO11s. 사진만 넣으면 바로 센다.
+ *        images (1,3,H,W) → output0 (1,5,N)  cx,cy,w,h,score (NMS 전), H·W 는 32의 배수면 자유
+ *  vp  : YOLOE-11s 시각 프롬프트. 사용자가 예시를 표시한 검체와 같은 것을 찾는다.
+ *
+ * vp 모델 입출력 (tools/export_yoloe.py 참고)
  *   images  (1,3,640,640)  RGB 0~1, 레터박스
  *   vp_mask (1,1,80,80)    예시 박스 내부 = 1
  *   emb_in  (1,1,512)      저장해 둔 예시 임베딩 (use_vp = 0 일 때 사용)
@@ -10,23 +15,29 @@
  */
 'use strict';
 
-const MODEL_URL = 'models/yoloe-11s-vp.onnx';
-const MODEL_BYTES = 46141430;
-const MODEL_CACHE = 'specimen-yolo-model-v1';
+const MODELS = {
+  cap: { url: 'models/cap-yolo11s.onnx', bytes: 38288213, name: '튜브 뚜껑 모델' },
+  vp: { url: 'models/yoloe-11s-vp.onnx', bytes: 46141430, name: '예시 지정 모델' },
+};
+const MODEL_CACHE = 'specimen-yolo-model-v2';
+const LS_KIND = 'specimen_kind_v1';
 const SIZE = 640;          // 모델 입력 한 변
 const MASK = 80;           // 시각 프롬프트 마스크 한 변 (SIZE / 8)
 const NUM = 8400;          // 후보 박스 수
-const MIN_SCORE = 0.02;    // 이 점수 이상인 후보만 보관 (민감도 슬라이더의 하한)
-const MAX_SRC = 2400;      // 원본 사진 최대 변
-const MAX_WORK = 1600;     // 잘라낸 작업 이미지 최대 변
+const MIN_SCORE = { cap: 0.05, vp: 0.02 };   // 이 점수 이상인 후보만 보관 (민감도 슬라이더의 하한)
+const MAX_SCORE = { cap: 0.9, vp: 0.5 };     // 민감도 슬라이더의 상한
+const DEFAULT_SENS = { cap: 38, vp: 57 };    // 기본 임계값: cap ≈ 0.30, vp ≈ 0.08
+const MAX_SRC = 3200;      // 원본 사진 최대 변
+const MAX_WORK = 2400;     // 잘라낸 작업 이미지 최대 변
 const LS_PROFILES = 'specimen_profiles_v1';
 const LS_HISTORY = 'specimen_history_v1';
 
 const $ = (id) => document.getElementById(id);
 
 const state = {
-  session: null,
-  modelPromise: null,
+  kind: 'cap',          // 'cap' 튜브 뚜껑 자동 | 'vp' 예시 지정
+  sessions: {},
+  modelPromises: {},
   src: null,            // 원본 사진 canvas
   crop: null,           // {x,y,w,h} 원본 좌표
   work: null,           // 잘라낸 작업 canvas
@@ -89,15 +100,16 @@ function setModelStatus(text, cls) {
   el.className = 'model-status' + (cls ? ' ' + cls : '');
 }
 
-async function fetchModel() {
+async function fetchModel(kind) {
+  const { url, bytes, name } = MODELS[kind];
   let cache = null;
   try {
     cache = await caches.open(MODEL_CACHE);
-    const hit = await cache.match(MODEL_URL);
+    const hit = await cache.match(url);
     if (hit) return await hit.arrayBuffer();
   } catch { /* Cache API 를 못 쓰는 환경이면 그냥 내려받는다 */ }
 
-  const res = await fetch(MODEL_URL);
+  const res = await fetch(url);
   if (!res.ok || !res.body) throw new Error('모델 다운로드 실패 (' + res.status + ')');
   const reader = res.body.getReader();
   const chunks = [];
@@ -107,38 +119,52 @@ async function fetchModel() {
     if (done) break;
     chunks.push(value);
     got += value.length;
-    setModelStatus('모델 내려받는 중 ' + Math.min(99, Math.round((got / MODEL_BYTES) * 100)) + '%');
+    if (kind === state.kind) setModelStatus(name + ' 내려받는 중 ' + Math.min(99, Math.round((got / bytes) * 100)) + '%');
   }
   const buf = new Uint8Array(got);
   let off = 0;
   for (const c of chunks) { buf.set(c, off); off += c.length; }
   if (cache) {
-    try { await cache.put(MODEL_URL, new Response(buf.slice(), { headers: { 'content-type': 'application/octet-stream' } })); } catch { /* 저장 공간 부족 등은 무시 */ }
+    try { await cache.put(url, new Response(buf.slice(), { headers: { 'content-type': 'application/octet-stream' } })); } catch { /* 저장 공간 부족 등은 무시 */ }
   }
   return buf.buffer;
 }
 
-function loadModel() {
-  if (state.modelPromise) return state.modelPromise;
-  state.modelPromise = (async () => {
+function loadModel(kind = state.kind) {
+  if (state.modelPromises[kind]) return state.modelPromises[kind];
+  state.modelPromises[kind] = (async () => {
     try {
       ort.env.wasm.wasmPaths = new URL('vendor/', location.href).href;
-      const buf = await fetchModel();
-      setModelStatus('모델 초기화 중…');
-      state.session = await ort.InferenceSession.create(buf, {
+      const buf = await fetchModel(kind);
+      if (kind === state.kind) setModelStatus('모델 초기화 중…');
+      state.sessions[kind] = await ort.InferenceSession.create(buf, {
         executionProviders: ['wasm'],
         graphOptimizationLevel: 'all',
       });
-      setModelStatus('모델 준비 완료', 'ready');
-      return state.session;
+      if (kind === state.kind) setModelStatus('모델 준비 완료', 'ready');
+      return state.sessions[kind];
     } catch (err) {
       console.error(err);
-      state.modelPromise = null;
-      setModelStatus('모델 로드 실패 · 탭하여 재시도', 'error');
+      state.modelPromises[kind] = null;
+      if (kind === state.kind) setModelStatus('모델 로드 실패 · 탭하여 재시도', 'error');
       throw err;
     }
   })();
-  return state.modelPromise;
+  return state.modelPromises[kind];
+}
+
+function setKind(kind, user) {
+  state.kind = kind;
+  if (user) saveJSON(LS_KIND, kind);
+  $('kindCap').classList.toggle('on', kind === 'cap');
+  $('kindVp').classList.toggle('on', kind === 'vp');
+  $('kindHint').textContent = kind === 'cap'
+    ? '위에서 내려다본 튜브 뚜껑을 사진만으로 바로 셉니다. 예시를 지정할 필요가 없습니다.'
+    : '그 밖의 검체용입니다. 사진에서 검체 1~3개를 표시하면 같은 모양을 찾아 셉니다.';
+  $('profilesBox').hidden = kind !== 'vp';
+  $('sens').value = DEFAULT_SENS[kind];
+  if (state.sessions[kind]) setModelStatus('모델 준비 완료', 'ready');
+  else { setModelStatus('모델 준비 중…'); loadModel(kind).catch(() => {}); }
 }
 
 /* ───────────── 프로필(설명 ↔ 저장된 예시) ───────────── */
@@ -357,11 +383,14 @@ function applyCrop(all) {
   $('resDesc').textContent = currentDesc();
   $('btnSave').disabled = true;
   $('btnImage').disabled = true;
-  setMode('ex');
+  const cap = state.kind === 'cap';
+  $('modeSeg').hidden = cap;
+  $('btnClearEx').hidden = cap;
+  setMode(cap ? 'edit' : 'ex');
   showStep(3);
   drawView();
   updateResult();
-  if (getProfile(currentDesc())) runCount();
+  if (cap || getProfile(currentDesc())) runCount();
 }
 
 /* ───────────── 3. 검출 ───────────── */
@@ -431,8 +460,8 @@ function median(arr) {
   return s.length ? s[Math.floor(s.length / 2)] : 0;
 }
 
-async function detect(work, exemplars, emb) {
-  const session = await loadModel();
+async function detectVp(work, exemplars, emb) {
+  const session = await loadModel('vp');
   const { data, r, dx, dy } = preprocess(work);
   const useVp = exemplars.length > 0;
   const feeds = {
@@ -446,7 +475,7 @@ async function detect(work, exemplars, emb) {
   let boxes = [];
   for (let i = 0; i < NUM; i++) {
     const score = o[4 * NUM + i];
-    if (score < MIN_SCORE) continue;
+    if (score < MIN_SCORE.vp) continue;
     const w = o[2 * NUM + i] / r, h = o[3 * NUM + i] / r;
     const x = (o[i] - dx) / r - w / 2, y = (o[NUM + i] - dy) / r - h / 2;
     boxes.push({ x, y, w, h, score, removed: false });
@@ -464,9 +493,79 @@ async function detect(work, exemplars, emb) {
   return { boxes, emb: new Float32Array(out.emb.data), refSize: Math.sqrt(refArea) || state.refSize };
 }
 
+/* ── 튜브 뚜껑 전용 모델 ── */
+
+// 긴 변이 target 이 되도록 줄이고(또는 늘리고) 32의 배수 크기로 패딩한다.
+function preprocessRect(work, target) {
+  const r = target / Math.max(work.width, work.height);
+  const nw = Math.max(1, Math.round(work.width * r)), nh = Math.max(1, Math.round(work.height * r));
+  const W = Math.ceil(nw / 32) * 32, H = Math.ceil(nh / 32) * 32;
+  const c = document.createElement('canvas');
+  c.width = W; c.height = H;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.fillStyle = 'rgb(114,114,114)';
+  ctx.fillRect(0, 0, W, H);
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(work, 0, 0, work.width, work.height, 0, 0, nw, nh);
+  const px = ctx.getImageData(0, 0, W, H).data;
+  const n = W * H;
+  const data = new Float32Array(3 * n);
+  for (let i = 0; i < n; i++) {
+    data[i] = px[4 * i] / 255;
+    data[n + i] = px[4 * i + 1] / 255;
+    data[2 * n + i] = px[4 * i + 2] / 255;
+  }
+  return { data, r, W, H };
+}
+
+async function capPass(session, work, target) {
+  const { data, r, W, H } = preprocessRect(work, target);
+  const out = await session.run({ images: new ort.Tensor('float32', data, [1, 3, H, W]) });
+  const o = out.output0.data;
+  const N = out.output0.dims[2];
+  let boxes = [];
+  for (let i = 0; i < N; i++) {
+    const score = o[4 * N + i];
+    if (score < MIN_SCORE.cap) continue;
+    const w = o[2 * N + i] / r, h = o[3 * N + i] / r;
+    boxes.push({ x: o[i] / r - w / 2, y: o[N + i] / r - h / 2, w, h, score, removed: false });
+  }
+  boxes = nms(boxes);
+  const strong = boxes.filter((b) => b.score >= 0.25);
+  return { boxes, strong: strong.length, d: median(strong.map((b) => Math.min(b.w, b.h))) * r };
+}
+
+// 1차로 긴 변 1024 로 보고, 뚜껑이 모델 입력에서 너무 작거나 크게 보이면
+// 뚜껑 지름이 50~60px 쯤 되도록 해상도를 바꿔 한 번 더 본다.
+async function detectCap(work) {
+  const session = await loadModel('cap');
+  let target = 1024;
+  let res = await capPass(session, work, target);
+  if (res.strong < 3) {
+    const hi = await capPass(session, work, 1536);
+    if (hi.strong > res.strong) { res = hi; target = 1536; }
+  }
+  if (res.strong >= 3) {
+    let t = target;
+    if (res.d < 30) t = Math.min(1920, (target * 48) / res.d);
+    else if (res.d > 130) t = Math.max(416, (target * 64) / res.d);
+    t = Math.round(t / 32) * 32;
+    if (Math.abs(t - target) / target > 0.2) {
+      const again = await capPass(session, work, t);
+      if (again.strong >= 3) res = again;
+    }
+  }
+  let boxes = res.boxes;
+  const strong = boxes.filter((b) => b.score >= 0.25);
+  const refArea = median((strong.length >= 3 ? strong : boxes).map((b) => b.w * b.h));
+  if (refArea > 0) boxes = boxes.filter((b) => { const a = (b.w * b.h) / refArea; return a > 0.2 && a < 5; });
+  return { boxes, refSize: Math.sqrt(refArea) || state.refSize };
+}
+
 function threshold() {
-  const s = +$('sens').value / 100;           // 0 → 0.5, 1 → MIN_SCORE (로그 스케일)
-  return 0.5 * Math.pow(MIN_SCORE / 0.5, s);
+  const s = +$('sens').value / 100;           // 0 → 상한, 1 → 하한 (로그 스케일)
+  const hi = MAX_SCORE[state.kind], lo = MIN_SCORE[state.kind];
+  return hi * Math.pow(lo / hi, s);
 }
 
 // 현재 세어지는 항목: 검출(임계값 이상·삭제 안 됨) + 검출이 놓친 예시 + 직접 추가한 점
@@ -489,10 +588,11 @@ function countedItems() {
 }
 
 async function runCount() {
+  const cap = state.kind === 'cap';
   const desc = currentDesc();
-  const profile = getProfile(desc);
-  const ex = state.exemplars;
-  if (!ex.length && !profile) {
+  const profile = cap ? null : getProfile(desc);
+  const ex = cap ? [] : state.exemplars;
+  if (!cap && !ex.length && !profile) {
     toast('먼저 사진에서 검체 1~3개를 드래그해 네모로 표시해 주세요.', 3500);
     setMode('ex');
     return;
@@ -501,7 +601,9 @@ async function runCount() {
   $('btnCount').disabled = true;
   await new Promise((res) => requestAnimationFrame(() => setTimeout(res, 30)));
   try {
-    const res = await detect(state.work, ex, profile ? decodeEmb(profile.emb) : null);
+    const res = cap
+      ? await detectCap(state.work)
+      : await detectVp(state.work, ex, profile ? decodeEmb(profile.emb) : null);
     state.dets = res.boxes;
     state.refSize = res.refSize;
     state.manual = [];
@@ -517,7 +619,10 @@ async function runCount() {
     setMode('edit');
     $('btnSave').disabled = false;
     $('btnImage').disabled = false;
-    if (!countedItems().length) toast('찾지 못했습니다. 민감도를 올리거나 예시를 다시 지정해 보세요.', 4000);
+    if (!countedItems().length) {
+      toast(cap ? '튜브 뚜껑을 찾지 못했습니다. 다른 검체라면 처음 화면에서 "그 외 검체"를 선택하세요.'
+        : '찾지 못했습니다. 민감도를 올리거나 예시를 다시 지정해 보세요.', 5000);
+    }
   } catch (err) {
     console.error(err);
     toast('분석에 실패했습니다: ' + (err && err.message ? err.message : err), 5000);
@@ -535,9 +640,11 @@ function setMode(mode) {
   state.mode = mode;
   $('modeEx').classList.toggle('on', mode === 'ex');
   $('modeEdit').classList.toggle('on', mode === 'edit');
+  // 수정 모드는 탭만 쓰므로 화면 확대(핀치)·스크롤을 허용한다. 예시 지정은 드래그가 필요하다.
+  $('viewCanvas').classList.toggle('pan', mode === 'edit');
   $('modeHint').textContent = mode === 'ex'
     ? '검체 1~3개를 각각 드래그해 네모로 감싸세요. 네모를 탭하면 지워집니다. 색·모양이 다른 것이 섞여 있으면 종류별로 하나씩 표시하면 더 잘 찾습니다.'
-    : '빠진 검체는 빈 곳을 탭해 추가하고, 잘못 잡힌 표시는 탭해서 지웁니다.';
+    : '빠진 검체는 빈 곳을 탭해 추가하고, 잘못 잡힌 표시는 탭해서 지웁니다. 작게 보이면 두 손가락으로 화면을 확대하세요.';
   drawView();
 }
 
@@ -547,7 +654,8 @@ function updateResult() {
   $('btnCount').textContent = state.counted ? '다시 세기' : '개수 세기';
   if (!state.counted) {
     $('count').textContent = '–';
-    $('resDetail').textContent = profile && !state.exemplars.length ? '저장된 예시로 세는 중…' : '예시를 지정한 뒤 "개수 세기"를 누르세요.';
+    $('resDetail').textContent = state.kind === 'cap' ? '세는 중…'
+      : (profile && !state.exemplars.length ? '저장된 예시로 세는 중…' : '예시를 지정한 뒤 "개수 세기"를 누르세요.');
     return;
   }
   $('count').textContent = items.length;
@@ -562,7 +670,9 @@ function updateResult() {
 
 function paintOverlay(ctx, scale, opts = {}) {
   const items = state.counted ? countedItems() : [];
-  const rad = Math.max(9 * scale, Math.min(16 * scale, state.refSize * 0.22));
+  // 표시는 검체 크기에 맞춘다. 화면에서 너무 작아지면 번호·테두리를 빼고 점만 찍는다.
+  const rad = Math.max(3 * scale, Math.min(16 * scale, state.refSize * 0.3));
+  const dense = rad / scale < 7;
   ctx.lineJoin = 'round';
 
   if (opts.showExemplars !== false) {
@@ -577,11 +687,12 @@ function paintOverlay(ctx, scale, opts = {}) {
     ctx.setLineDash([]);
   }
 
-  ctx.lineWidth = 2 * scale;
-  ctx.strokeStyle = 'rgba(45,212,191,0.95)';
-  for (const it of items) if (it.kind === 'det') ctx.strokeRect(it.ref.x, it.ref.y, it.ref.w, it.ref.h);
+  if (!dense) {
+    ctx.lineWidth = 1.5 * scale;
+    ctx.strokeStyle = 'rgba(45,212,191,0.9)';
+    for (const it of items) if (it.kind === 'det') ctx.strokeRect(it.ref.x, it.ref.y, it.ref.w, it.ref.h);
+  }
 
-  ctx.font = '700 ' + Math.round(rad * 1.05) + 'px system-ui, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   items.forEach((it, i) => {
@@ -589,11 +700,14 @@ function paintOverlay(ctx, scale, opts = {}) {
     ctx.arc(it.cx, it.cy, rad, 0, Math.PI * 2);
     ctx.fillStyle = it.kind === 'det' ? 'rgba(15,118,110,0.92)' : 'rgba(217,119,6,0.95)';
     ctx.fill();
-    ctx.lineWidth = 1.5 * scale;
+    ctx.lineWidth = (dense ? 1 : 1.5) * scale;
     ctx.strokeStyle = '#fff';
     ctx.stroke();
+    if (dense) return;
+    const label = String(i + 1);
+    ctx.font = '700 ' + Math.round(rad * (label.length > 2 ? 0.82 : 1.05)) + 'px system-ui, sans-serif';
     ctx.fillStyle = '#fff';
-    ctx.fillText(String(i + 1), it.cx, it.cy + rad * 0.06);
+    ctx.fillText(label, it.cx, it.cy + rad * 0.06);
   });
 }
 
@@ -653,7 +767,7 @@ function viewPointerUp() {
 
 function editTap(x, y, scale) {
   const items = countedItems();
-  const reach = Math.max(18 * scale, state.refSize * 0.3);
+  const reach = Math.min(18 * scale, state.refSize * 0.45);
   let hit = null, best = Infinity;
   for (const it of items) {
     const dist = Math.hypot(it.cx - x, it.cy - y);
@@ -683,7 +797,7 @@ function annotatedCanvas() {
   c.height = work.height + bar;
   const ctx = c.getContext('2d');
   ctx.drawImage(work, 0, 0);
-  paintOverlay(ctx, Math.max(1, work.width / 700), { showExemplars: false });
+  paintOverlay(ctx, Math.max(1, work.width / 1400), { showExemplars: false });
   ctx.fillStyle = '#0f172a';
   ctx.fillRect(0, work.height, c.width, bar);
   ctx.fillStyle = '#fff';
@@ -780,7 +894,9 @@ function init() {
   $('btnCamClose').addEventListener('click', closeCamera);
   $('btnShoot').addEventListener('click', shoot);
   $('file').addEventListener('change', onFile);
-  $('modelStatus').addEventListener('click', () => { if (!state.session) loadModel().catch(() => {}); });
+  $('modelStatus').addEventListener('click', () => { if (!state.sessions[state.kind]) loadModel().catch(() => {}); });
+  $('kindCap').addEventListener('click', () => setKind('cap', true));
+  $('kindVp').addEventListener('click', () => setKind('vp', true));
 
   const crop = $('cropCanvas');
   crop.addEventListener('pointerdown', cropPointerDown);
@@ -825,7 +941,7 @@ function init() {
 
   renderProfiles();
   renderHistory();
-  loadModel().catch(() => {});
+  setKind(loadJSON(LS_KIND, 'cap') === 'vp' ? 'vp' : 'cap', false);
 }
 
 init();
