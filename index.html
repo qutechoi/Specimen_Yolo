@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>검체 카운터 · Specimen YOLO</title>
+<meta name="description" content="사진 속 검체 개수를 YOLOE로 세는 웹앱. 모든 처리는 브라우저 안에서 이루어집니다.">
+<meta name="theme-color" content="#0f766e">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230f766e'/%3E%3Cpath d='M24 12h16v4h-2v30a6 6 0 0 1-12 0V16h-2z' fill='%23fff'/%3E%3Cpath d='M28 32h8v14a4 4 0 0 1-8 0z' fill='%23f59e0b'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <span class="logo" aria-hidden="true"></span>
+    <div>
+      <h1>검체 카운터</h1>
+      <p>사진 속 검체 개수 세기 · YOLOE</p>
+    </div>
+  </div>
+  <div id="modelStatus" class="model-status" role="status">모델 준비 중…</div>
+</header>
+
+<nav class="steps" aria-label="진행 단계">
+  <span class="step on" data-step="1">1 설명·촬영</span>
+  <span class="step" data-step="2">2 자르기</span>
+  <span class="step" data-step="3">3 개수 세기</span>
+</nav>
+
+<main>
+  <!-- 1. 설명 + 촬영 -->
+  <section id="panel1" class="panel">
+    <label class="field">
+      <span class="label">어떤 검체인가요?</span>
+      <input id="desc" type="text" maxlength="60" autocomplete="off"
+             placeholder="예: EDTA 튜브(보라 뚜껑), 소변컵, 1.5 mL 마이크로튜브">
+    </label>
+    <div id="profiles" class="chips" hidden></div>
+    <p id="profileHint" class="hint"></p>
+
+    <div class="actions">
+      <button id="btnCamera" class="btn primary">카메라로 촬영</button>
+      <label class="btn">
+        사진 선택
+        <input id="file" type="file" accept="image/*" hidden>
+      </label>
+    </div>
+
+    <div id="cameraBox" class="camera" hidden>
+      <video id="video" playsinline muted></video>
+      <div class="actions">
+        <button id="btnShoot" class="btn primary">촬영</button>
+        <button id="btnCamClose" class="btn">닫기</button>
+      </div>
+    </div>
+
+    <details class="how">
+      <summary>사용 방법</summary>
+      <ol>
+        <li>검체 설명을 적고 사진을 촬영하거나 선택합니다.</li>
+        <li>검체가 있는 부분만 남도록 잘라냅니다.</li>
+        <li>검체 <b>1~3개</b>를 손가락(마우스)으로 드래그해 네모로 표시하면, 같은 모양을 모두 찾아 셉니다.</li>
+        <li>놓치거나 잘못 잡은 것은 탭해서 바로 고칩니다. 한 번 지정한 예시는 설명 이름으로 저장되어 다음 사진부터 자동으로 셉니다.</li>
+      </ol>
+      <p class="hint">사진은 기기 밖으로 전송되지 않습니다. 모델(약 46MB)은 처음 한 번만 내려받습니다.</p>
+    </details>
+  </section>
+
+  <!-- 2. 자르기 -->
+  <section id="panel2" class="panel" hidden>
+    <p class="hint">모서리를 끌어 검체가 있는 영역만 남기세요. 빈 곳을 드래그하면 새로 지정합니다.</p>
+    <div class="stage"><canvas id="cropCanvas"></canvas></div>
+    <div class="actions">
+      <button id="btnCropOk" class="btn primary">이 영역 사용</button>
+      <button id="btnCropAll" class="btn">전체 사용</button>
+      <button id="btnRetake" class="btn ghost">다시 촬영</button>
+    </div>
+  </section>
+
+  <!-- 3. 개수 세기 -->
+  <section id="panel3" class="panel" hidden>
+    <div class="result">
+      <div>
+        <div id="resDesc" class="res-desc"></div>
+        <div id="resDetail" class="hint"></div>
+      </div>
+      <div class="count"><span id="count">–</span><small>개</small></div>
+    </div>
+
+    <div class="seg" role="tablist">
+      <button id="modeEx" class="on" role="tab">예시 지정</button>
+      <button id="modeEdit" role="tab">탭해서 수정</button>
+    </div>
+    <p id="modeHint" class="hint"></p>
+
+    <div class="stage">
+      <canvas id="viewCanvas"></canvas>
+      <div id="busy" class="busy" hidden><span class="spin"></span>분석 중…</div>
+    </div>
+
+    <label class="slider">
+      <span>민감도 <small>(높일수록 더 많이 잡음)</small></span>
+      <input id="sens" type="range" min="0" max="100" value="57">
+    </label>
+
+    <div class="actions">
+      <button id="btnCount" class="btn primary">개수 세기</button>
+      <button id="btnSave" class="btn" disabled>기록 저장</button>
+      <button id="btnImage" class="btn" disabled>결과 이미지</button>
+    </div>
+    <div class="actions">
+      <button id="btnClearEx" class="btn ghost">예시 지우기</button>
+      <button id="btnRecrop" class="btn ghost">다시 자르기</button>
+      <button id="btnNew" class="btn ghost">새 사진</button>
+    </div>
+  </section>
+
+  <!-- 기록 -->
+  <section class="panel history">
+    <div class="history-head">
+      <h2>기록</h2>
+      <div>
+        <button id="btnCsv" class="btn small ghost">CSV 내보내기</button>
+        <button id="btnHistClear" class="btn small ghost">모두 삭제</button>
+      </div>
+    </div>
+    <ul id="history"></ul>
+    <p id="historyEmpty" class="hint">아직 저장한 기록이 없습니다.</p>
+  </section>
+</main>
+
+<footer>
+  <p>검출 모델: Ultralytics YOLOE-11s (시각 프롬프트) · AGPL-3.0 ·
+    <a href="https://github.com/qutechoi/Specimen_Yolo">소스 코드</a></p>
+  <p>자동 계수 결과는 반드시 눈으로 확인하세요.</p>
+</footer>
+
+<div id="toast" class="toast" hidden></div>
+
+<script src="vendor/ort.wasm.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
