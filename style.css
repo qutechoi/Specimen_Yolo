@@ -151,3 +151,4 @@ footer a { color: inherit; }
   max-width: calc(100vw - 32px); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.3); z-index: 10;
 }
 .toast[hidden] { display: none; }
+.diag { font-size: 0.72rem; opacity: 0.8; text-align: center; }

@@ -27,6 +27,7 @@ const NUM = 8400;          // 후보 박스 수
 const MIN_SCORE = { cap: 0.05, vp: 0.02 };   // 이 점수 이상인 후보만 보관
 // 민감도는 고정값 하나로 쓴다(슬라이더 없음). 놓치는 것을 줄이려고 높게(= 낮은 점수 기준) 잡았다.
 const SCORE_THR = { cap: 0.15, vp: 0.05 };
+const APP_VERSION = 'v5';
 const MAX_SRC = 3200;      // 원본 사진 최대 변
 const MAX_WORK = 2400;     // 잘라낸 작업 이미지 최대 변
 const LS_PROFILES = 'specimen_profiles_v1';
@@ -276,6 +277,7 @@ function setSource(drawable, w, h) {
   c.height = Math.round(h * k);
   c.getContext('2d').drawImage(drawable, 0, 0, c.width, c.height);
   state.src = c;
+  state.srcInfo = w + '×' + h;
   const mx = c.width * 0.06, my = c.height * 0.06;
   state.crop = { x: mx, y: my, w: c.width - 2 * mx, h: c.height - 2 * my };
   $('resDesc').textContent = currentDesc();
@@ -551,10 +553,11 @@ async function detectCap(work) {
     t = Math.round(t / 32) * 32;
     if (Math.abs(t - target) / target > 0.2) {
       const again = await capPass(session, work, t);
-      if (again.strong >= 3) res = again;
+      if (again.strong >= 3) { res = again; res.target = t; }
     }
   }
   let boxes = res.boxes;
+  state.diag = '분석 ' + (res.target || target) + 'px · 후보 ' + boxes.length;
   const strong = boxes.filter((b) => b.score >= 0.25);
   const refArea = median((strong.length >= 3 ? strong : boxes).map((b) => b.w * b.h));
   // 같은 사진의 뚜껑은 크기가 거의 같다. 랙의 빈 구멍처럼 눈에 띄게 작거나 큰 것은 버린다.
@@ -664,6 +667,10 @@ function updateResult() {
   if (added) parts.push('추가 ' + added);
   if (removed) parts.push('제외 ' + removed);
   $('resDetail').textContent = parts.join(' · ') + (state.stale ? ' — 예시가 바뀌었습니다. "다시 세기"를 누르세요.' : '');
+  // 문제 보고용 진단 정보: 어떤 모델·해상도로 분석했는지
+  $('diag').textContent = [APP_VERSION, state.kind === 'cap' ? '튜브 뚜껑 모델' : '예시 지정 모델 (예시 ' + state.exemplars.length + ')',
+    '원본 ' + (state.srcInfo || '?'), '작업 ' + state.work.width + '×' + state.work.height,
+    state.kind === 'cap' ? state.diag : ''].filter(Boolean).join(' · ');
 }
 
 function paintOverlay(ctx, scale, opts = {}) {
