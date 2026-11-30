@@ -129,9 +129,6 @@ input[type="text"]:focus-visible, .btn:focus-visible, .seg button:focus-visible 
 .seg.kind button { font-size: 0.88rem; padding: 10px 6px; }
 .kind-label { margin-top: 14px; }
 
-.slider { display: block; margin-top: 12px; font-size: 0.9rem; }
-.slider small { color: var(--muted); }
-.slider input { width: 100%; accent-color: var(--accent); margin-top: 4px; }
 
 .history-head { display: flex; justify-content: space-between; align-items: center; }
 .history h2 { font-size: 1rem; margin: 0; }

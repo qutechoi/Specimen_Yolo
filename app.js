@@ -24,9 +24,9 @@ const LS_KIND = 'specimen_kind_v1';
 const SIZE = 640;          // 모델 입력 한 변
 const MASK = 80;           // 시각 프롬프트 마스크 한 변 (SIZE / 8)
 const NUM = 8400;          // 후보 박스 수
-const MIN_SCORE = { cap: 0.05, vp: 0.02 };   // 이 점수 이상인 후보만 보관 (민감도 슬라이더의 하한)
-const MAX_SCORE = { cap: 0.9, vp: 0.5 };     // 민감도 슬라이더의 상한
-const DEFAULT_SENS = { cap: 38, vp: 57 };    // 기본 임계값: cap ≈ 0.30, vp ≈ 0.08
+const MIN_SCORE = { cap: 0.05, vp: 0.02 };   // 이 점수 이상인 후보만 보관
+// 민감도는 고정값 하나로 쓴다(슬라이더 없음). 놓치는 것을 줄이려고 높게(= 낮은 점수 기준) 잡았다.
+const SCORE_THR = { cap: 0.15, vp: 0.05 };
 const MAX_SRC = 3200;      // 원본 사진 최대 변
 const MAX_WORK = 2400;     // 잘라낸 작업 이미지 최대 변
 const LS_PROFILES = 'specimen_profiles_v1';
@@ -162,7 +162,6 @@ function setKind(kind, user) {
     ? '위에서 내려다본 튜브 뚜껑을 사진만으로 바로 셉니다. 예시를 지정할 필요가 없습니다.'
     : '그 밖의 검체용입니다. 사진에서 검체 1~3개를 표시하면 같은 모양을 찾아 셉니다.';
   $('profilesBox').hidden = kind !== 'vp';
-  $('sens').value = DEFAULT_SENS[kind];
   if (state.sessions[kind]) setModelStatus('모델 준비 완료', 'ready');
   else { setModelStatus('모델 준비 중…'); loadModel(kind).catch(() => {}); }
 }
@@ -564,9 +563,7 @@ async function detectCap(work) {
 }
 
 function threshold() {
-  const s = +$('sens').value / 100;           // 0 → 상한, 1 → 하한 (로그 스케일)
-  const hi = MAX_SCORE[state.kind], lo = MIN_SCORE[state.kind];
-  return hi * Math.pow(lo / hi, s);
+  return SCORE_THR[state.kind];
 }
 
 // 현재 세어지는 항목: 검출(임계값 이상·삭제 안 됨) + 검출이 놓친 예시 + 직접 추가한 점
@@ -915,7 +912,6 @@ function init() {
   view.addEventListener('pointercancel', () => { state.drag = null; drawView(); });
   $('modeEx').addEventListener('click', () => setMode('ex'));
   $('modeEdit').addEventListener('click', () => setMode('edit'));
-  $('sens').addEventListener('input', () => { drawView(); updateResult(); });
   $('btnCount').addEventListener('click', runCount);
   $('btnSave').addEventListener('click', saveRecord);
   $('btnImage').addEventListener('click', saveImage);
