@@ -16,10 +16,10 @@
 'use strict';
 
 const MODELS = {
-  cap: { url: 'models/cap-yolo11s.onnx', bytes: 38088924, name: '튜브 뚜껑 모델' },
+  cap: { url: 'models/cap-yolo11s.onnx', bytes: 38952188, name: '튜브 뚜껑 모델' },
   vp: { url: 'models/yoloe-11s-vp.onnx', bytes: 46141430, name: '예시 지정 모델' },
 };
-const MODEL_CACHE = 'specimen-yolo-model-v3';
+const MODEL_CACHE = 'specimen-yolo-model-v4';
 const LS_KIND = 'specimen_kind_v1';
 const SIZE = 640;          // 모델 입력 한 변
 const MASK = 80;           // 시각 프롬프트 마스크 한 변 (SIZE / 8)
@@ -27,7 +27,7 @@ const NUM = 8400;          // 후보 박스 수
 const MIN_SCORE = { cap: 0.05, vp: 0.02 };   // 이 점수 이상인 후보만 보관
 // 민감도는 고정값 하나로 쓴다(슬라이더 없음). 놓치는 것을 줄이려고 높게(= 낮은 점수 기준) 잡았다.
 const SCORE_THR = { cap: 0.15, vp: 0.05 };
-const APP_VERSION = 'v5';
+const APP_VERSION = 'v6';
 const MAX_SRC = 3200;      // 원본 사진 최대 변
 const MAX_WORK = 2400;     // 잘라낸 작업 이미지 최대 변
 const LS_PROFILES = 'specimen_profiles_v1';
