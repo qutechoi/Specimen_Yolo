@@ -16,10 +16,10 @@
 'use strict';
 
 const MODELS = {
-  cap: { url: 'models/cap-yolo11s.onnx', bytes: 38288213, name: '튜브 뚜껑 모델' },
+  cap: { url: 'models/cap-yolo11s.onnx', bytes: 38088924, name: '튜브 뚜껑 모델' },
   vp: { url: 'models/yoloe-11s-vp.onnx', bytes: 46141430, name: '예시 지정 모델' },
 };
-const MODEL_CACHE = 'specimen-yolo-model-v2';
+const MODEL_CACHE = 'specimen-yolo-model-v3';
 const LS_KIND = 'specimen_kind_v1';
 const SIZE = 640;          // 모델 입력 한 변
 const MASK = 80;           // 시각 프롬프트 마스크 한 변 (SIZE / 8)
@@ -558,7 +558,8 @@ async function detectCap(work) {
   let boxes = res.boxes;
   const strong = boxes.filter((b) => b.score >= 0.25);
   const refArea = median((strong.length >= 3 ? strong : boxes).map((b) => b.w * b.h));
-  if (refArea > 0) boxes = boxes.filter((b) => { const a = (b.w * b.h) / refArea; return a > 0.2 && a < 5; });
+  // 같은 사진의 뚜껑은 크기가 거의 같다. 랙의 빈 구멍처럼 눈에 띄게 작거나 큰 것은 버린다.
+  if (refArea > 0) boxes = boxes.filter((b) => { const a = (b.w * b.h) / refArea; return a > 0.45 && a < 2.5; });
   return { boxes, refSize: Math.sqrt(refArea) || state.refSize };
 }
 
